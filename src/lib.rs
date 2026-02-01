@@ -51,10 +51,16 @@ pub fn make_heap<T: PartialOrd>(slice: &mut [T]) {
 /// assert_eq!(arr[0], 5);
 /// assert_eq!(peek_heap(&mut arr), Some(&5));
 /// ```
-pub fn make_heap_with<T>(slice: &mut [T], pred: fn(&T, &T) -> Option<Ordering>) {
+pub fn make_heap_with<T, F>(slice: &mut [T], mut pred: F)
+where
+    F: FnMut(&T, &T) -> Option<Ordering>,
+{
     let n = slice.len();
+    if n < 2 {
+        return;
+    }
     for i in (0..=((n - 1) / 2)).rev() {
-        bubble_down(slice, i, pred);
+        bubble_down(slice, i, &mut pred);
     }
 }
 
@@ -83,11 +89,11 @@ pub fn make_heap_iter<T: PartialOrd>(slice: &mut [T]) -> HeapIterator<'_, T> {
 /// let mut iter = make_heap_iter_with(&mut arr, |lhs, rhs| rhs.partial_cmp(lhs));
 /// assert_eq!(iter.next().cloned(), Some(5));
 /// ```
-pub fn make_heap_iter_with<T>(
-    slice: &mut [T],
-    pred: fn(&T, &T) -> Option<Ordering>,
-) -> PredHeapIterator<'_, T> {
-    make_heap_with(slice, pred);
+pub fn make_heap_iter_with<T, F>(slice: &mut [T], mut pred: F) -> PredHeapIterator<'_, T, F>
+where
+    F: FnMut(&T, &T) -> Option<Ordering>,
+{
+    make_heap_with(slice, &mut pred);
     PredHeapIterator { heap: slice, pred }
 }
 
@@ -114,7 +120,7 @@ pub fn make_heap_iter_with<T>(
 /// assert_eq!(peek_heap(&mut vec), Some(&10));
 /// ```
 pub fn push_heap<T: PartialOrd>(slice: &mut [T]) {
-    bubble_up(slice, T::partial_cmp);
+    bubble_up(slice, &mut T::partial_cmp);
 }
 
 /// Pushes an element into a heap, with a given predicate.
@@ -139,8 +145,11 @@ pub fn push_heap<T: PartialOrd>(slice: &mut [T]) {
 /// push_heap_with(&mut vec, |lhs, rhs| rhs.partial_cmp(lhs));
 /// assert_eq!(peek_heap(&mut vec), Some(&3));
 /// ```
-pub fn push_heap_with<T>(slice: &mut [T], pred: fn(&T, &T) -> Option<Ordering>) {
-    bubble_up(slice, pred);
+pub fn push_heap_with<T, F>(slice: &mut [T], mut pred: F)
+where
+    F: FnMut(&T, &T) -> Option<Ordering>,
+{
+    bubble_up(slice, &mut pred);
 }
 
 /// Pops an element from a maximal heap.
@@ -169,7 +178,7 @@ pub fn pop_heap<T: PartialOrd>(slice: &mut [T]) {
     let n = slice.len();
     if n > 1 {
         slice.swap(0, n - 1);
-        bubble_down(&mut slice[0..n - 1], 0, T::partial_cmp);
+        bubble_down(&mut slice[0..n - 1], 0, &mut T::partial_cmp);
     }
 }
 /// Pops an element from a maximal heap, with a given predicate.
@@ -194,11 +203,14 @@ pub fn pop_heap<T: PartialOrd>(slice: &mut [T]) {
 /// pop_heap_with(&mut vec, |lhs, rhs| rhs.partial_cmp(lhs));
 /// assert_eq!(vec.pop(), Some(9));
 /// ```
-pub fn pop_heap_with<T>(slice: &mut [T], pred: fn(&T, &T) -> Option<Ordering>) {
+pub fn pop_heap_with<T, F>(slice: &mut [T], mut pred: F)
+where
+    F: FnMut(&T, &T) -> Option<Ordering>,
+{
     let n = slice.len();
     if n > 1 {
         slice.swap(0, n - 1);
-        bubble_down(&mut slice[0..n - 1], 0, pred);
+        bubble_down(&mut slice[0..n - 1], 0, &mut pred);
     }
 }
 
@@ -223,11 +235,17 @@ pub fn peek_heap<T>(slice: &mut [T]) -> Option<&T> {
     }
 }
 
-fn pred_greater<T>(pred: fn(&T, &T) -> Option<Ordering>, lhs: &T, rhs: &T) -> bool {
+fn pred_greater<T, F>(pred: &mut F, lhs: &T, rhs: &T) -> bool
+where
+    F: FnMut(&T, &T) -> Option<Ordering>,
+{
     pred(lhs, rhs) == Some(Ordering::Greater)
 }
 
-fn bubble_up<T>(slice: &mut [T], pred: fn(&T, &T) -> Option<Ordering>) {
+fn bubble_up<T, F>(slice: &mut [T], pred: &mut F)
+where
+    F: FnMut(&T, &T) -> Option<Ordering>,
+{
     let n = slice.len();
     let mut i = n;
     let mut p = i / 2;
@@ -238,7 +256,10 @@ fn bubble_up<T>(slice: &mut [T], pred: fn(&T, &T) -> Option<Ordering>) {
     }
 }
 
-fn bubble_down<T>(slice: &mut [T], index: usize, pred: fn(&T, &T) -> Option<Ordering>) {
+fn bubble_down<T, F>(slice: &mut [T], index: usize, pred: &mut F)
+where
+    F: FnMut(&T, &T) -> Option<Ordering>,
+{
     let n = slice.len();
     let mut i = index;
     let mut l = i * 2 + 1;
@@ -312,7 +333,7 @@ impl<'a, T: PartialOrd> core::iter::Iterator for HeapIterator<'a, T> {
 
 /// An iterator type to iterate upon a heap with a given predicate.
 ///
-/// Larger than HeapIterator due to storing of the function pointer predicate.
+/// Stores the predicate `F` alongside the heap.
 ///
 /// A complete iteration has the side effect of sorting the underlying
 /// slice in order provided by predicate.
@@ -331,18 +352,21 @@ impl<'a, T: PartialOrd> core::iter::Iterator for HeapIterator<'a, T> {
 /// ``` text
 /// 5 7 9
 /// ```
-pub struct PredHeapIterator<'a, T> {
+pub struct PredHeapIterator<'a, T, F> {
     heap: &'a mut [T],
-    pred: fn(&T, &T) -> Option<Ordering>,
+    pred: F,
 }
 
-impl<'a, T> core::iter::Iterator for PredHeapIterator<'a, T> {
+impl<'a, T, F> core::iter::Iterator for PredHeapIterator<'a, T, F>
+where
+    F: FnMut(&T, &T) -> Option<Ordering>,
+{
     type Item = &'a mut T;
 
     fn next(&mut self) -> Option<Self::Item> {
         let n = self.heap.len();
         if n > 0 {
-            pop_heap_with(self.heap, self.pred);
+            pop_heap_with(self.heap, &mut self.pred);
 
             unsafe {
                 let old = core::ptr::read(&self.heap);
@@ -507,5 +531,23 @@ mod tests {
         });
 
         assert_eq!(vec, vec![6, 0, 4, 0, 2, 0]);
+    }
+
+    #[test]
+    fn test_empty_heap() {
+        let mut arr: [i32; 0] = [];
+        make_heap(&mut arr);
+    }
+
+    #[test]
+    fn test_closure_with_state() {
+        let mut arr = [1, 2, 3];
+        let mut count = 0;
+        make_heap_with(&mut arr, |a, b| {
+            count += 1;
+            b.partial_cmp(a)
+        });
+        assert_eq!(arr[0], 1);
+        assert!(count > 0);
     }
 }
